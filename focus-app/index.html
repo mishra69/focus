@@ -1259,7 +1259,7 @@
     <div class="modal-body">
       iOS won't let a web app draw on the Lock Screen, so focus drives Apple's <strong>Clock</strong>
       instead — countdowns use the Timer, count-ups use the Stopwatch. Both tick on the always-on
-      display and survive locking.
+      display and survive locking. While it's on, focus lets your screen sleep instead of keeping it awake.
     </div>
 
     <div class="install-steps">
@@ -2106,6 +2106,7 @@ function blockShortcut(e, allowed) {
 function setLockScreenEnabled(on) {
   localStorage.setItem('focus_lockscreen', on ? '1' : '0');
   updateShortcutLinks();
+  applyDisplayMode();
 }
 
 function openLockScreenSheet() {
@@ -2243,7 +2244,7 @@ function startTimer() {
   elapsedSeconds = 0;
 
   setRunningUI();
-  intervalId = setInterval(tick, timerMode === 'countup' ? 60000 : 1000);
+  intervalId = setInterval(tick, 1000);
   playSound('start');
   ensurePushSubscription(true); // gesture context — ok to prompt for permission here
   acquireWakeLock();
@@ -2274,7 +2275,7 @@ function resumeSession(active) {
   pausedElapsed = 0;
 
   setRunningUI();
-  intervalId = setInterval(tick, timerMode === 'countup' ? 60000 : 1000);
+  intervalId = setInterval(tick, 1000);
   acquireWakeLock();
   setActive(); // re-persist locally + to server (covers a resume sourced from either)
   if (timerMode === 'countup') startHeartbeat();
@@ -2298,7 +2299,14 @@ function tick() {
 
 function updateDisplay() {
   if (timerMode === 'countup') {
-    document.getElementById('timerDisplay').textContent = `${Math.floor(elapsedSeconds / 60)}m`;
+    // Keep-awake mode shows whole minutes only, so the always-on display barely changes. In Lock
+    // Screen mode the phone auto-locks within seconds anyway, so show every tick.
+    const m = Math.floor(elapsedSeconds / 60);
+    const text = keepAwakeMode() || timerState === 'idle'
+      ? `${m}m`
+      : `${m}:${String(elapsedSeconds % 60).padStart(2, '0')}`;
+    const el = document.getElementById('timerDisplay');
+    if (el.textContent !== text) el.textContent = text;
     document.getElementById('ringProgress').style.strokeDashoffset = CIRCUMFERENCE;
     return;
   }
@@ -2390,6 +2398,7 @@ function resetTimer() {
 
 
 function flashScreen() {
+  if (!keepAwakeMode()) return;
   const overlay = document.getElementById('flashOverlay');
   overlay.classList.remove('flash');
   void overlay.offsetWidth;
@@ -2939,6 +2948,7 @@ function scheduleSound(ctx, type) {
 }
 
 function playSound(type) {
+  if (!keepAwakeMode()) return; // Lock Screen mode: the Clock alarm is the cue
   vibrate(type);
   try {
     if (!audioCtx) initAudioContext();
@@ -2952,10 +2962,19 @@ function playSound(type) {
 let wakeLock = null;
 let dimTimeout = null;
 
+// Two display modes, chosen by the Lock Screen setting:
+//   on  — the Clock's Live Activity shows the timer, so the phone sleeps normally: no wake lock,
+//         no dimming, no in-app sounds/flash (the Clock alarm + server push cover completion).
+//   off — the app itself is the display: hold the screen on, dim it to near-black after 8s of
+//         inactivity (OLED pixels off), and play the start/complete/discard cues.
+function keepAwakeMode() { return !lockScreenEnabled(); }
+
 async function acquireWakeLock() {
-  if ('wakeLock' in navigator) {
+  if (!keepAwakeMode()) { releaseWakeLock(); return; }
+  if ('wakeLock' in navigator && !wakeLock) {
     try {
       wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
     } catch (e) {}
   }
   // Dim after 8 seconds of inactivity
@@ -2966,6 +2985,14 @@ function releaseWakeLock() {
   if (wakeLock) { wakeLock.release(); wakeLock = null; }
   undim();
   clearTimeout(dimTimeout);
+}
+
+// Apply a mode change immediately, including mid-session.
+function applyDisplayMode() {
+  if (timerState === 'running') {
+    acquireWakeLock(); // releases instead when the Lock Screen mode is on
+    tick();
+  }
 }
 
 // ── HEARTBEAT (count-up only) ──
@@ -3008,13 +3035,13 @@ document.addEventListener('click', (e) => {
     e.stopPropagation();
     e.preventDefault();
     undim();
-    if (timerState === 'running') scheduleDim();
-  } else if (timerState === 'running') {
+    if (timerState === 'running' && keepAwakeMode()) scheduleDim();
+  } else if (timerState === 'running' && keepAwakeMode()) {
     scheduleDim();
   }
 }, true);
 
-// Re-acquire if user switches tabs and comes back
+// On return: re-acquire the wake lock (keep-awake mode only) and catch the display up
 document.addEventListener('visibilitychange', () => {
   dlog('visibility', { state: document.visibilityState, timer: timerState });
   if (document.visibilityState === 'visible' && timerState === 'running') {

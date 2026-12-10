@@ -15,9 +15,15 @@ Two modes depending on how you like to work:
 
 A ring around the clock face fills as time progresses, shifting from green to blue to pink. Today's total focused time and session count are shown at the top.
 
-**Screen lock (Wake Lock)**
+**Lock Screen timer (iOS Shortcuts)**
 
-While the timer is running the app requests a Wake Lock so your screen stays on — no need for a live activity widget. After 8 seconds of inactivity the screen dims to near-black to save battery (especially effective on OLED iPhones where black pixels are off). Tap anywhere to brighten it back up. While dimmed, the timer display only updates every 10 seconds to avoid unnecessary rendering.
+iOS won't let a web app draw on the Lock Screen, so the app drives Apple's **Clock** instead through a user-installed shortcut named "Focus Timer": countdowns start a Clock Timer, count-ups start the Stopwatch. Both show as a Live Activity on the Lock Screen and always-on display. Turn it on from the account menu (your avatar) → Lock Screen timer.
+
+With it on, the phone sleeps normally during a session. The app doesn't hold the screen on, and the in-app start/complete sounds and completion flash are skipped (the Clock's alarm and the server push cover completion).
+
+**Keep-awake mode (Lock Screen timer off)**
+
+Without the shortcut (desktop, Android, or an iPhone without it), the app itself is the display. While the timer is running it holds a Wake Lock so the screen stays on. After 8 seconds of inactivity the screen dims to near-black to save battery (especially effective on OLED iPhones where black pixels are off). Tap anywhere to brighten it back up. While dimmed, the countdown display only updates every 10 seconds, and count-up shows whole minutes only.
 
 **Report tab**
 
@@ -70,21 +76,31 @@ Active sessions are tracked in KV under `active:{userId}` — written when a ses
 
 ### Timer logic
 
-Both modes use a `setInterval` tick at 1-second intervals. Countdown decrements `remainingSeconds`; count up increments `elapsedSeconds`. The ring progress is calculated as a fraction of `CIRCUMFERENCE` (2π × 110px radius) and applied as `stroke-dashoffset` on an SVG circle.
+Both modes use a `setInterval` tick at 1-second intervals, recomputed from wall-clock start time. Countdown decrements `remainingSeconds`; count up increments `elapsedSeconds`. The ring progress is calculated as a fraction of `CIRCUMFERENCE` (2π × 110px radius) and applied as `stroke-dashoffset` on an SVG circle.
 
 Session credit rules:
 - Countdown: full completion only
 - Count up: minimum 10 minutes elapsed
 
-### Wake Lock
+### Lock Screen timer
 
-Uses the [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API) (`navigator.wakeLock.request('screen')`) to prevent the screen from sleeping during a session. Automatically re-acquired if you switch tabs and return. Released on pause, stop, or session completion.
+One shortcut, "Focus Timer", handles every case so it can be shared as a single iCloud link. It always clears the Clock first, then starts whatever its input asks for:
 
-**Why Wake Lock instead of Live Activity:** The ideal solution would be an iOS Live Activity on the lock screen. However, Live Activities require a native iOS app (Swift/ActivityKit) or an Expo-based build with a developer account ($99/year). Since this app is a PWA with no Apple developer account, Live Activities are not available. Wake Lock is the closest equivalent — it keeps the screen on and the timer visible.
+| Input | Effect | Sent by |
+|-------|--------|---------|
+| (none) | Clear only (stop) | STOP, either mode |
+| `go` | Start the Stopwatch | Count-up START |
+| a number | Start a Timer for N minutes | Countdown START, RESYNC, test |
 
-**TODO:** When Live Activity support becomes viable (either via improved PWA APIs, Expo, or a native build), this should be the first thing to switch to. The Wake Lock approach should be removed in favour of a proper lock screen widget that works even when the phone screen is off.
+- The controls that fire it are `<a href="shortcuts://run-shortcut?...">` links, not buttons. iOS only follows a `shortcuts://` jump from a real anchor tap in a standalone PWA.
+- Sync is one-way (app → Clock). The Clock can't report back, so a pause or reset done from the Lock Screen isn't seen. **RESYNC** rebuilds the countdown Timer from the app's own remaining time.
+- Running a shortcut leaves you in the Shortcuts app with no route back to the PWA, so the app asks the Worker (`POST /api/return-ping`) to send a "tap to return" push a few seconds later; tapping it refocuses the app.
 
-**Dim mode:** After 8 seconds a CSS `filter: brightness(0.15) saturate(0)` is applied to all UI elements over a black body background. On OLED screens this means most pixels are completely off, minimising battery drain while keeping the Wake Lock active. The timer display skips updates while dimmed, only refreshing every 10 seconds. Tap anywhere to restore full brightness.
+### Keep-awake mode
+
+Only when the Lock Screen timer is off. Uses the [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API) (`navigator.wakeLock.request('screen')`) to keep the screen on during a session. Re-acquired when you return to the app, released when the session ends. Toggling the Lock Screen setting mid-session applies right away.
+
+**Dim mode:** After 8 seconds a CSS `filter: brightness(0.15) saturate(0)` is applied to all UI elements over a black body background, and all animations are paused. On OLED screens this means most pixels are completely off. The first tap while dimmed only brightens the screen, so it can't land on STOP by accident.
 
 ### Service worker
 
