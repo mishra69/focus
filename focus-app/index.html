@@ -602,6 +602,25 @@
 
     .bar.has-data { background: var(--accent2); }
 
+    /* Several profiles in view: each bar is a stack of per-profile segments, first profile at the
+       bottom. The bar itself is just the clipping frame (rounded top), so it carries no colour. */
+    .bar.stacked {
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 1px;
+      overflow: hidden;
+    }
+    .bar.stacked.has-data { background: transparent; }
+    .bar-seg { flex: 0 0 auto; min-height: 0; }
+
+    .filter-dot {
+      display: inline-block;
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      margin-right: 6px;
+      vertical-align: 1px;
+    }
+
     .bar-labels-row {
       display: flex;
       gap: 6px;
@@ -2535,6 +2554,21 @@ function matchesReportProfile(s) {
   return reportProfiles.has(pid) || (reportProfiles.has('archived') && isArchivedProfileId(pid));
 }
 
+// The stack segment a session belongs to: its profile, or the single pooled ARCHIVED bucket.
+function reportGroupOf(s) {
+  const pid = profileOf(s);
+  return isArchivedProfileId(pid) ? 'archived' : pid;
+}
+
+function reportGroupColor(group) {
+  if (group === 'archived') return 'var(--muted)';
+  const p = PROFILES.find(x => x.id === group);
+  return p ? p.accent : 'var(--muted)';
+}
+
+// Bottom-to-top stack order: profiles as listed, ARCHIVED last.
+function reportGroupOrder() { return [...activeProfiles().map(p => p.id), 'archived']; }
+
 function renderProfileFilter() {
   const row = document.getElementById('profileFilter');
   row.innerHTML = '';
@@ -2552,7 +2586,14 @@ function renderProfileFilter() {
     const on = isAll ? reportProfiles.size === 0 : reportProfiles.has(p.id);
     const b = document.createElement('button');
     b.className = 'period-btn' + (on ? ' active' : '');
-    b.textContent = p.label.toUpperCase();
+    // A colour dot per profile doubles as the legend for the stacked bars.
+    if (!isAll) {
+      const dot = document.createElement('span');
+      dot.className = 'filter-dot';
+      dot.style.background = reportGroupColor(p.id);
+      b.appendChild(dot);
+    }
+    b.appendChild(document.createTextNode(p.label.toUpperCase()));
     b.onclick = () => {
       if (isAll) reportProfiles.clear();
       else if (reportProfiles.has(p.id)) reportProfiles.delete(p.id);
@@ -2653,30 +2694,36 @@ function getFilteredData(period) {
     }
   }
 
-  // Fill buckets
+  // Fill buckets — the total, plus a per-profile split for stacked bars
+  const add = (bucket, s) => {
+    bucket.seconds += s.duration;
+    const g = reportGroupOf(s);
+    bucket.byGroup = bucket.byGroup || {};
+    bucket.byGroup[g] = (bucket.byGroup[g] || 0) + s.duration;
+  };
   if (period === 'day') {
     filtered.forEach(s => {
       const d = new Date(s.date);
       const bucket = days.find(x => x.date.getHours() === d.getHours());
-      if (bucket) bucket.seconds += s.duration;
+      if (bucket) add(bucket, s);
     });
   } else if (period === 'year') {
     filtered.forEach(s => {
       const d = new Date(s.date);
       const bucket = days.find(x => x.date.getMonth() === d.getMonth());
-      if (bucket) bucket.seconds += s.duration;
+      if (bucket) add(bucket, s);
     });
   } else if (period === 'month') {
     filtered.forEach(s => {
       const ws = getWeekStartOf(new Date(s.date));
       const bucket = days.find(x => x.date.getTime() === ws.getTime());
-      if (bucket) bucket.seconds += s.duration;
+      if (bucket) add(bucket, s);
     });
   } else {
     filtered.forEach(s => {
       const d = new Date(s.date); d.setHours(0,0,0,0);
       const day = days.find(x => x.date.getTime() === d.getTime());
-      if (day) day.seconds += s.duration;
+      if (day) add(day, s);
     });
   }
 
@@ -2799,6 +2846,11 @@ function renderBarChart(days, period) {
   // without colliding with a neighbour's label.
   const showEvery = period === 'day' ? 3 : period === 'year' ? 2 : 1;
 
+  // Stack bars by profile whenever more than one profile is in view (ALL, or 2+ chips selected).
+  const order = reportGroupOrder();
+  const groupsInView = new Set(days.flatMap(d => Object.keys(d.byGroup || {})));
+  const stacked = reportProfiles.size !== 1 && groupsInView.size > 1;
+
   // Tap a bar to see its exact value. One shared tooltip, repositioned per click; it sits above
   // the bar normally, but a near-full-height bar leaves no room above it, so the tooltip drops
   // inside the bar itself (near its top) instead of overflowing the chart.
@@ -2835,6 +2887,20 @@ function renderBarChart(days, period) {
     const bar = document.createElement('div');
     bar.className = 'bar';
     if (d.seconds > 0) bar.classList.add('has-data');
+    // One profile in view: paint it in that profile's colour, matching its chip dot.
+    if (reportProfiles.size === 1 && d.seconds > 0) bar.style.background = reportGroupColor([...reportProfiles][0]);
+    if (stacked && d.seconds > 0) {
+      bar.classList.add('stacked');
+      order.forEach(g => {
+        const secs = (d.byGroup || {})[g];
+        if (!secs) return;
+        const seg = document.createElement('div');
+        seg.className = 'bar-seg';
+        seg.style.flex = `${secs} 1 0`; // grow-based, so the 1px gaps come out of the split
+        seg.style.background = reportGroupColor(g);
+        bar.appendChild(seg);
+      });
+    }
 
     col.addEventListener('click', (e) => {
       e.stopPropagation();

@@ -277,7 +277,12 @@ async function handlePushSubscribe(request, env) {
 // is frozen by then and can't re-raise it — a setTimeout there won't run until the user is already
 // back — so the delay has to live here. Same tag as the local one, so this *replaces* it rather
 // than stacking, re-showing the banner once the Live Activity has settled.
-const RETURN_PING_DELAY_MS = 3000;
+// Tunable without a code change: RETURN_PING_DELAY_MS in wrangler.toml [vars].
+const DEFAULT_RETURN_PING_DELAY_MS = 2500;
+function returnPingDelayMs(env) {
+  const v = Number(env.RETURN_PING_DELAY_MS);
+  return Number.isFinite(v) && v >= 0 ? v : DEFAULT_RETURN_PING_DELAY_MS;
+}
 const RETURN_TAG = 'focus-return';
 
 // The single "a session is live — tap to get back" notification, sent from two places: once when
@@ -317,7 +322,7 @@ async function handleReturnPing(request, env, ctx) {
 
   // Respond immediately; the wait happens after the response, on the way to the push service.
   ctx.waitUntil((async () => {
-    await new Promise(r => setTimeout(r, RETURN_PING_DELAY_MS));
+    await new Promise(r => setTimeout(r, returnPingDelayMs(env)));
     try {
       // Short TTL: a "tap to return" that arrives minutes later is noise, not help.
       const res = await sendWebPush(env, JSON.parse(raw), payload, 60);
